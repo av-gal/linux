@@ -392,17 +392,21 @@ static int __bch2_accounting_mem_insert(struct bch_fs *c, struct bkey_s_c_accoun
 	};
 
 	if (!n.v[0])
-		goto err;
+		return bch_err_throw(c, ENOMEM_disk_accounting);
 
 	if (acc->gc_running) {
 		n.v[1] = __alloc_percpu_gfp(n.nr_counters * sizeof(u64),
 					    sizeof(u64), GFP_KERNEL);
-		if (!n.v[1])
-			goto err;
+		if (!n.v[1]) {
+			free_percpu(n.v[0]);
+			return bch_err_throw(c, ENOMEM_disk_accounting);
+		}
 	}
 
 	if (darray_push(&acc->k, n))
-		goto err;
+		free_percpu(n.v[1]);
+		free_percpu(n.v[0]);
+		return bch_err_throw(c, ENOMEM_disk_accounting);
 
 	eytzinger0_sort(acc->k.data, acc->k.nr, sizeof(acc->k.data[0]),
 			accounting_pos_cmp, NULL);
@@ -413,10 +417,6 @@ static int __bch2_accounting_mem_insert(struct bch_fs *c, struct bkey_s_c_accoun
 	}));
 
 	return 0;
-err:
-	free_percpu(n.v[1]);
-	free_percpu(n.v[0]);
-	return bch_err_throw(c, ENOMEM_disk_accounting);
 }
 
 int bch2_accounting_mem_insert(struct bch_fs *c, struct bkey_s_c_accounting a,
@@ -694,8 +694,10 @@ int bch2_gc_accounting_done(struct bch_fs *c)
 						BCH_TRANS_COMMIT_skip_accounting_apply,
 						bch2_disk_accounting_mod(trans, &acc_k, src_v, nr, false));
 				percpu_down_write(&c->capacity.mark_lock);
-				if (ret)
-					goto err;
+				if (ret) {
+					bch_err_fn(c, ret);
+					return ret;
+				}
 
 				if (!test_bit(BCH_FS_may_go_rw, &c->flags)) {
 					memset(&trans->fs_usage_delta, 0, sizeof(trans->fs_usage_delta));
@@ -714,10 +716,6 @@ int bch2_gc_accounting_done(struct bch_fs *c)
 			}
 		}
 	}
-err:
-fsck_err:
-	bch_err_fn(c, ret);
-	return ret;
 }
 
 static int accounting_read_key(struct btree_trans *trans, struct bkey_s_c k)
